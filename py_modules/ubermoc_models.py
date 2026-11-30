@@ -22,7 +22,7 @@ MODEL_URLS = {
 # Every description follows one pattern: languages, accuracy, speed, memory. Where the numbers come from:
 #   memory  - whisper.cpp README "Memory usage" table (tiny ~0.3 GB, base ~0.4, small ~0.9, medium ~2.1, large ~3.9); "est." = scaled from it
 #             for compressed (q5 / q8) and distilled models, which the table does not list.
-#   speed   - OpenAI Whisper README, speed relative to the large model (tiny ~10x, base ~7x, small ~4x, medium ~2x, turbo ~8x);
+#   speed   - the Whisper project's README, speed relative to the large model (tiny ~10x, base ~7x, small ~4x, medium ~2x, turbo ~8x);
 #             distil-large-v3 "6.3x faster than large-v3" is from its model card.
 #   accuracy- a relative tier (basic < fair < good < very good < near-best < best), typical for the model family,
 #             NOT measured on your microphone. Distil-Whisper figures are from its model cards.

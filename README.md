@@ -3,7 +3,7 @@
 A [Decky Loader](https://decky.xyz) plugin: hold an activator, speak, let go, and the
 transcribed text is typed into whatever has focus, in gaming mode and desktop mode.
 Transcription is local, with two engines to choose from: [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
-(OpenAI Whisper models) and [parakeet.cpp](https://github.com/mudler/parakeet.cpp) (NVIDIA Parakeet models).
+(Whisper models) and [parakeet.cpp](https://github.com/mudler/parakeet.cpp) (NVIDIA Parakeet models).
 
 It also has a **Voice test**: pick the models you want to compare, read 22 short phrases (each recorded
 automatically), and the plugin scores every model on your own voice and tells you which is best for you.
@@ -48,7 +48,7 @@ results.
 | Model | Engine | Download | Memory | Best for |
 |---|---|---|---|---|
 | `parakeet-tdt-0.6b-v2` (recommended) | NVIDIA Parakeet via [parakeet.cpp](https://github.com/mudler/parakeet.cpp) | 862 MB | about 1.3 GB | fewest mistakes, also with background noise |
-| `small.en` (lighter option) | OpenAI Whisper via [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | 466 MB | about 0.9 GB | very fast, good in quiet rooms, has the voice detector switch |
+| `small.en` (lighter option) | Whisper via [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | 466 MB | about 0.9 GB | very fast, good in quiet rooms, has the voice detector switch |
 
 **Our voice test**: 52 clips from one English speaker with one noisy microphone (sentences, spelled letters and
 digits, numbers like fifteen/fifty, sound-alike words such as two/to/too; 16 clips with background noise).
@@ -77,7 +77,7 @@ versions, compressed `q5` versions and the rest) were not part of the test and s
   European languages.
 - **Accuracy** in the descriptions is a relative tier (basic, fair, good, very good, near-best, best), typical for
   that model family, plus the measured results where we have them.
-- **Speed** is relative to the large model, from OpenAI's published table (for example turbo is about 8x faster).
+- **Speed** is relative to the large model, from the published Whisper table (for example turbo is about 8x faster).
 - **Memory** for the standard models is whisper.cpp's published figure; "est." marks an estimate scaled from it
   for compressed (`q5`, `q8`) and distilled models.
 - Compressed (`q5_0`, `q5_1`, `q8_0`) models are a fraction of the download and use less memory at a small cost
@@ -133,6 +133,23 @@ mouse cancels it, and it stops by itself after 15 s.
 
 The button you tapped to start recording is ignored when it is only tapped (so the tap does
 not record itself), but it counts when you press it again, or keep it held for 0.6 s.
+
+Every controller button is shown as the button alone (`R4`, `R4 + R5`), on every screen that
+names an activator: the global activator, a game's own activator and the "listening" box.
+A controller token is built in one place in the backend, so a hand-edited settings file
+cannot make the panel print a raw token such as a doubled prefix; a token it cannot make
+sense of is dropped when the settings are read rather than shown.
+
+**Controllers (one activator per physical controller)**: the panel lists every controller
+plugged in (the Deck's own controls, a Pro Controller, a Steam Controller, ...) and each can
+have its own activator, recorded on that controller - the row being pressed lights up, so two
+identical pads can be told apart without reading ids. Ids come from the hardware itself
+(serial, port or Bluetooth address), so they survive a replug, a reboot and a re-pair. The
+global activator stays as before and means "any controller"; an old plain `pad:R4` keeps
+meaning that button on any controller. A controller's own activator works even while a game
+has focus; buttons forwarded by the Steam interface cannot say which pad they came from, so
+a global activator made only of controller buttons is shared by every pad. A controller that
+is unplugged keeps its activator; it simply cannot fire until it is plugged back in.
 
 Privacy: devices are opened only while an activator is set or being recorded; no key or
 button is logged, and only the inputs you choose are stored.

@@ -19,6 +19,7 @@ import { Component, ReactNode, useEffect, useRef, useState } from "react";
 import { FaMicrophone } from "react-icons/fa";
 import { appOptions, hiddenOptions, LibApp } from "./appList";
 import { MoreApps } from "./MoreApps";
+import { controllerRows, controllersHeader, type ControllerInfo, type ControllerList } from "./controllers";
 import { VoiceTest } from "./voicetest";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -147,10 +148,12 @@ async function reloadAndShowPanel(name: string): Promise<boolean> {
 }
 const getState = callable<[], DictState>("get_state");
 const getActivator = callable<[], ActivatorInfo>("get_activator");
-const startCapture = callable<[], { ok: boolean; error?: string }>("start_capture");
+const startCapture = callable<[string, string], { ok: boolean; error?: string }>("start_capture");
 const captureStatus = callable<[], CaptureStatus>("capture_status");
 const cancelCapture = callable<[], boolean>("cancel_capture");
 const clearActivator = callable<[], { ok: boolean }>("clear_activator");
+const getControllers = callable<[], ControllerList>("get_controllers");
+const clearControllerActivator = callable<[string], { ok: boolean }>("clear_controller_activator");
 const setUiPad = callable<[string[]], boolean>("set_ui_pad");
 const getRumble = callable<[], { on: boolean; level: number }>("get_rumble");
 const setRumbleLevel = callable<[number], { ok: boolean; level: number }>("set_rumble_level");
@@ -210,6 +213,44 @@ function uiButton(id: number, down: boolean) {
   if (down) uiHeld.add(token);
   else uiHeld.delete(token);
   pushUi();
+}
+
+/**
+ * Text for whatever the backend says is held. The backend builds every controller token
+ * itself and already hands the panel plain button names ("R4", not "pad:R4"), so this
+ * normally changes nothing. It is here because a settings file can be hand-edited: a
+ * controller token that arrives with its prefix doubled or left raw is shown as the
+ * button alone, never as `pad:pad:R4` on screen.
+ *
+ * The same rule as `pad_token` on the backend, kept in one place so the Activator row,
+ * the recording box and the Controllers rows can never disagree about what a held
+ * combination looks like.
+ */
+function heldText(label: string | undefined): string {
+  return (label || "")
+    .split(" + ")
+    .map((part) => {
+      const raw = part.trim();
+      if (!raw.startsWith("pad:")) return raw;
+      const name = raw.slice(4).replace(/^pad:+/, "").split("/").pop() || "";
+      return name || raw;
+    })
+    .join(" + ");
+}
+
+/**
+ * The same text while a button is being held, with the Steam interface's own buttons
+ * (which arrive without a controller) merged in. The live text is what the panel shows
+ * in the recording box and the Activator rows, so it goes through `heldText` exactly
+ * like the saved one: a controller button reads `R4` there too, never `pad:R4`.
+ */
+function heldTextLive(label: string | undefined): string {
+  const parts = new Set(heldText(label).split(" + ").filter(Boolean));
+  for (const token of uiHeld) {
+    const name = token.slice(4).split("/").pop();
+    if (name) parts.add(name);
+  }
+  return [...parts].sort().join(" + ");
 }
 
 // Remembers the model being browsed, even if the panel is rebuilt.
@@ -388,6 +429,9 @@ function Panel() {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [libs, setLibs] = useState<{ steam: LibApp[]; other: LibApp[] }>({ steam: [], other: [] });
   const capturing = capTarget === "activator";
+  // The Controllers section: the list of pads, and which one is being pressed right now.
+  const [ctrls, setCtrls] = useState<ControllerList | null>(null);
+  const [ctrlMsg, setCtrlMsg] = useState("");
   const [keyMsg, setKeyMsg] = useState<Record<string, string>>({});
   const [capStart, setCapStart] = useState(0);
   const [secondsLeft, setSecondsLeft] = useState(15);
@@ -421,12 +465,16 @@ function Panel() {
     void refresh();
     void checkUpdate().then(setUpd);
     void getActivator().then(setAct);
+    void getControllers().then(setCtrls);
     void getTyping().then(setTypingInfo);
     void getRumble().then((r) => {
       setRumbleOn(r.on);
       setRumbleLevelState(r.level);
     });
     const st = setInterval(async () => setDict(await getState()), 400);
+    // The controller list and which pad is being pressed, so a row lights up the moment
+    // you touch that pad - that is how two identical pads are told apart.
+    const ct = setInterval(async () => setCtrls(await getControllers()), 500);
     const t = setInterval(async () => {
       const p = await getProgress();
       setProgress(p);
@@ -453,6 +501,7 @@ function Panel() {
     return () => {
       clearInterval(t);
       clearInterval(st);
+      clearInterval(ct);
       clearTimeout(updTimer.current);
     };
   }, []);
@@ -466,15 +515,19 @@ function Panel() {
       const c = await captureStatus();
       setCap(c);
       if (target === "activator") setAct(await getActivator());
+      if (target.startsWith("pad@")) setCtrls(await getControllers());
       if (c.state !== "active") {
         setCapTarget(null);
         const msg =
-          c.state === "done" ? `Saved: ${c.label}`
+          c.state === "done" ? `Saved: ${heldText(c.label)}`
           : c.state === "timeout" ? "Nothing was pressed - try again"
           : "Cancelled";
         if (target === "activator") {
           setCapMsg(msg);
           setAct(await getActivator());
+        } else if (target.startsWith("pad@")) {
+          setCtrlMsg(msg);
+          setCtrls(await getControllers());
         } else {
           setKeyMsg((m) => ({ ...m, [target]: msg }));
           if (target.endsWith("@")) setTypingInfo(await getTyping());
@@ -571,16 +624,24 @@ function Panel() {
     setDict(await getState());
   };
 
-  const beginCapture = async () => {
+  const beginCapture = async (device = "") => {
     setCapMsg("");
+    setCtrlMsg("");
     setCap(null);
-    const r = await startCapture();
+    const r = await startCapture("", device);
     if (r.ok) {
       setCapStart(Date.now());
       setSecondsLeft(15);
-      setCapTarget("activator");
+      setCapTarget(device ? `pad@${device}` : "activator");
     }
+    else if (device) setCtrlMsg(r.error ?? "Could not start listening");
     else setCapMsg(r.error ?? "Could not start listening");
+  };
+
+  const clearController = async (device: string) => {
+    setCtrlMsg("");
+    await clearControllerActivator(device);
+    setCtrls(await getControllers());
   };
 
   const applyKeyAction = async (which: "before" | "after", mode: string, keys: string[], appid: string) => {
@@ -636,11 +697,11 @@ function Panel() {
         {a.mode === "custom" && (
           <>
             <PanelSectionRow>
-              <Field label="Input">{listening ? (cap?.label || "waiting for input...") : a.label}</Field>
+              <Field label="Input">{listening ? (heldTextLive(cap?.label) || "waiting for input...") : a.label}</Field>
             </PanelSectionRow>
             {listening ? (
               <PanelSectionRow>
-                <ListeningBox value={cap?.label ?? ""} secondsLeft={secondsLeft} onTouchCancel={() => cancelCapture()} />
+                <ListeningBox value={heldTextLive(cap?.label)} secondsLeft={secondsLeft} onTouchCancel={() => cancelCapture()} />
               </PanelSectionRow>
             ) : (
               <PanelSectionRow>
@@ -720,7 +781,7 @@ function Panel() {
 
   return (
     <>
-      <GroupHeader label="Global options" summary={act?.label ? act.label : "Activator not set"} open={open === "global"} onToggle={() => toggleGroup("global")} />
+      <GroupHeader label="Global options" summary={heldText(act?.label) || "Activator not set"} open={open === "global"} onToggle={() => toggleGroup("global")} />
       {open === "global" && (
         <>
       <Drop
@@ -782,22 +843,68 @@ function Panel() {
         )}
       </Drop>
 
-      <Drop label="Activator" summary={act?.label || "Not set"} open={sub === "gactivator"} onToggle={() => toggleSub("gactivator")}>
+      <Drop
+        label="Controllers"
+        summary={ctrls ? `${ctrls.controllers.length} connected` : "Checking..."}
+        open={sub === "gcontrollers"}
+        onToggle={() => toggleSub("gcontrollers")}
+      >
+        {controllersHeader(ctrls?.controllers.length ?? 0)}
+        {(ctrls?.controllers ?? []).map((c: ControllerInfo) =>
+          controllerRows(c, {
+            pressed: (ctrls?.activity?.[c.id] ?? []).length > 0,
+            listening: capTarget === `pad@${c.id}`,
+            secondsLeft,
+            message: capTarget === `pad@${c.id}` ? ctrlMsg : "",
+            renderCapture: () => (
+              <ListeningBox
+                value={heldTextLive(cap?.label)}
+                secondsLeft={secondsLeft}
+                onTouchCancel={() => cancelCapture()}
+              />
+            ),
+            onRecord: () => { void beginCapture(c.id); },
+            onClear: () => clearController(c.id),
+            onCancel: () => cancelCapture(),
+          }),
+        )}
+        <PanelSectionRow>
+          <Field
+            label="Any controller (global)"
+            description="The activator every controller shares. A controller's own activator works on that controller only; while the app in front has an activator of its own, that one decides instead."
+          >
+            {heldText(act?.label) || "Not set"}
+          </Field>
+        </PanelSectionRow>
+        {capturing ? (
+          <PanelSectionRow>
+            <ListeningBox value={heldTextLive(cap?.label)} secondsLeft={secondsLeft} onTouchCancel={() => cancelCapture()} />
+          </PanelSectionRow>
+        ) : (
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={() => { void beginCapture(); }} description={capMsg || undefined}>
+              {act?.label ? "Change global activator" : "Record global activator"}
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+      </Drop>
+
+      <Drop label="Activator" summary={heldText(act?.label) || "Not set"} open={sub === "gactivator"} onToggle={() => toggleSub("gactivator")}>
         <PanelSectionRow>
           <Field
             label="Activator"
             description="The button that starts dictation. Hold it to record, release to transcribe. Keyboard keys, mouse buttons and controller buttons all work, alone or as a combination."
           >
-            {act?.label || "Not set"}
+            {heldText(act?.label) || "Not set"}
           </Field>
         </PanelSectionRow>
         {capturing ? (
           <PanelSectionRow>
-            <ListeningBox value={cap?.label ?? ""} secondsLeft={secondsLeft} onTouchCancel={() => cancelCapture()} />
+            <ListeningBox value={heldTextLive(cap?.label)} secondsLeft={secondsLeft} onTouchCancel={() => cancelCapture()} />
           </PanelSectionRow>
         ) : (
           <PanelSectionRow>
-            <ButtonItem layout="below" onClick={beginCapture} description={capMsg || undefined}>
+            <ButtonItem layout="below" onClick={() => { void beginCapture(); }} description={capMsg || undefined}>
               {act?.label ? "Change activator" : "Record activator"}
             </ButtonItem>
           </PanelSectionRow>
@@ -1095,7 +1202,7 @@ function Panel() {
 
           <Drop
             label="Activator"
-            summary={curApp.activator_label ? curApp.activator_label : `Global (${ovr?.global?.activator_label ?? "not set"})`}
+            summary={heldText(curApp.activator_label) || `Global (${heldText(ovr?.global?.activator_label) || "not set"})`}
             open={sub === "activator"}
             onToggle={() => toggleSub("activator")}
           >
@@ -1104,12 +1211,12 @@ function Panel() {
                 label="Activator"
                 description="The button that starts dictation in this app. Steam reports the running app in gaming mode only."
               >
-                {curApp.activator_label ? curApp.activator_label : `Global (${ovr?.global?.activator_label ?? "not set"})`}
+                {heldText(curApp.activator_label) || `Global (${heldText(ovr?.global?.activator_label) || "not set"})`}
               </Field>
             </PanelSectionRow>
             {capTarget === `activator@${curApp.appid}` ? (
               <PanelSectionRow>
-                <ListeningBox value={cap?.label ?? ""} secondsLeft={secondsLeft} onTouchCancel={() => cancelCapture()} />
+                <ListeningBox value={heldTextLive(cap?.label)} secondsLeft={secondsLeft} onTouchCancel={() => cancelCapture()} />
               </PanelSectionRow>
             ) : (
               <PanelSectionRow>

@@ -422,6 +422,162 @@ class HubNewSources(unittest.TestCase):
             self.assertEqual(e.calls, [True], kind)
             e.close()
 
+    # ----- every token is built exactly once (no `pad:pad:R4`) -----
+    def test_hidraw_report_tokens_are_prefixed_once_and_only_once(self):
+        """The HID read path used to wrap what the parser had already prefixed, so a Deck
+        report produced `pad:pad:R4`: the activator never fired and the recording showed
+        `pad:A` instead of `A`. The parser builds the token, the reader stores it as is."""
+        dev = ui.valve_device_id("deck", serial="1a0000000000")
+        e = _Env()
+        r, w = os.pipe()
+        e.writers["hidraw1"] = w
+        e.hub.add_source(r, "hidraw1", "deck", keep=True,
+                         dev_info={"hidraw": True, "node": "hidraw1", "model": "deck",
+                                   "serial": "1a0000000000"})
+        e.hub._running = True
+        e.hub.set_activator([ui.pad_token("R4", dev), ui.pad_token("R5", dev)])
+        e.send("hidraw1", deck_report(42, 16))
+        held = next(iter(e.hub._sources.values())).held
+        self.assertEqual(held, {ui.pad_token("R4", dev), ui.pad_token("R5", dev)})
+        self.assertEqual(held, {"pad:deck-1a0000000000/R4", "pad:deck-1a0000000000/R5"})
+        for tok in held:
+            self.assertNotIn("pad:pad:", tok)
+            self.assertEqual(tok.count("pad:"), 1)
+        self.assertEqual(e.hub.capture_status()["state"], "idle")
+        self.assertEqual(e.calls, [True])                       # the activator fires on it
+        e.send("hidraw1", deck_report())
+        self.assertEqual(e.calls, [True, False])
+        e.close()
+
+    def test_a_device_scoped_capture_reads_one_button_once(self):
+        """Recording on one controller: the live preview and the result say `R4`, not
+        `pad:R4`, and come out scoped to that controller."""
+        dev = ui.valve_device_id("deck", serial="1a0000000000")
+        e = _Env()
+        r, w = os.pipe()
+        e.writers["hidraw1"] = w
+        e.hub.add_source(r, "hidraw1", "deck", keep=True,
+                         dev_info={"hidraw": True, "node": "hidraw1", "model": "deck",
+                                   "serial": "1a0000000000"})
+        e.hub._running = True
+        done = []
+        e.hub.begin_capture(timeout=5, on_done=done.append, purpose="activator", device=dev)
+        e.hub._capture["t0"] -= e.hub.GRACE_S + 0.05
+        e.send("hidraw1", deck_report(42))
+        self.assertEqual(e.hub.capture_status()["label"], "R4")
+        e.send("hidraw1", deck_report())
+        self.assertEqual(done, [[ui.pad_token("R4", dev)]])
+        self.assertEqual(done[0][0], "pad:deck-1a0000000000/R4")
+        e.close()
+
+    def test_a_device_scoped_activator_fires_on_its_own_controller_only(self):
+        """The buttons a controller reports are device-scoped tokens, so a combination
+        that names one controller has to be satisfied by that controller's own report and
+        by no other pad: the token is compared whole, not by its button name."""
+        dev_a = ui.valve_device_id("deck", serial="1a0000000000")
+        dev_b = ui.valve_device_id("deck", serial="2b0000000000")
+        e = _Env()
+        for node, serial in (("hidraw1", "1a0000000000"), ("hidraw2", "2b0000000000")):
+            r, w = os.pipe()
+            e.writers[node] = w
+            e.hub.add_source(r, node, "deck", keep=True,
+                             dev_info={"hidraw": True, "node": node, "model": "deck",
+                                       "serial": serial})
+        e.hub._running = True
+        e.hub.set_activator([ui.pad_token("R4", dev_a), ui.pad_token("R5", dev_a)])
+        e.send("hidraw2", deck_report(42, 16))          # the other Deck: must not fire
+        self.assertEqual(e.calls, [])
+        e.send("hidraw2", deck_report())
+        e.send("hidraw1", deck_report(42))              # half of it on the right pad
+        self.assertEqual(e.calls, [])
+        e.send("hidraw1", deck_report(42, 16))          # the whole of it: it fires
+        self.assertEqual(e.calls, [True])
+        e.send("hidraw1", deck_report())                # released
+        self.assertEqual(e.calls, [True, False])
+        e.close()
+
+    def test_a_scoped_press_satisfies_a_plain_activator_of_the_same_kind(self):
+        """An old "any controller" combination keeps working when the press comes from a
+        controller the plugin can name: the scoped tokens on a Deck still satisfy
+        `pad:R4 + pad:R5`, and one on another kind of pad does not."""
+        e = _Env()
+        r, w = os.pipe()
+        e.writers["hidraw1"] = w
+        e.hub.add_source(r, "hidraw1", "deck", keep=True,
+                         dev_info={"hidraw": True, "node": "hidraw1", "model": "deck",
+                                   "serial": "1a0000000000"})
+        r2, w2 = os.pipe()
+        e.writers["hidraw2"] = w2
+        e.hub.add_source(r2, "hidraw2", "triton", keep=True,
+                         dev_info={"hidraw": True, "node": "hidraw2", "model": "triton",
+                                   "serial": "9c0000000000"})
+        e.hub._running = True
+        e.hub.set_activator(["pad:R4", "pad:R5"])
+        e.send("hidraw2", triton_report(7, 8))          # another kind of pad: fires
+        self.assertEqual(e.calls, [True])
+        e.send("hidraw2", triton_report())
+        self.assertEqual(e.calls, [True, False])
+        e.send("hidraw1", deck_report(42, 16))          # the Deck's own report: fires
+        self.assertEqual(e.calls, [True, False, True])
+        e.send("hidraw1", deck_report())
+        self.assertEqual(e.calls, [True, False, True, False])
+        e.close()
+
+    def test_hidraw_report_without_a_device_id_stays_plain(self):
+        """A source whose controller cannot be identified keeps the old plain form, so an
+        "any controller" activator still works."""
+        e = _Env()
+        e.add("hidraw1", "deck")
+        e.send("hidraw1", deck_report(42, 16))
+        held = next(iter(e.hub._sources.values())).held
+        self.assertEqual(held, {"pad:R4", "pad:R5"})
+        self.assertNotIn("pad:pad:R4", held)
+        e.close()
+
+    def test_a_token_never_ends_up_double_prefixed(self):
+        cases = (("R4", "", "pad:R4"),
+                 ("R4", "deck-1a0000", "pad:deck-1a0000/R4"),
+                 ("pad:R4", "", "pad:R4"),
+                 ("pad:deck-1a0000/R4", "", "pad:deck-1a0000/R4"),
+                 ("pad:R4", "deck-1a0000", "pad:deck-1a0000/R4"))
+        for name, device, want in cases:
+            self.assertEqual(ui.pad_token(name, device), want, f"{name!r} on {device!r}")
+        # A double-prefixed token can only come from a hand-edited or stale settings
+        # file; it is never built here and never survives into a settings list.
+        # Re-wrapping a finished token is a no-op, never a second prefix: the reader may
+        # hand back what the parser already built and nothing is lost by doing it.
+        self.assertEqual(ui.pad_token("pad:R4"), "pad:R4")
+        self.assertEqual(ui.pad_token("pad:deck-1a0000/R4"), "pad:deck-1a0000/R4")
+        # A plain token gains the controller it is now known to come from; a token that
+        # already names one keeps that controller, since the token says where it came from.
+        self.assertEqual(ui.pad_token("pad:R4", "deck-1a0000"), "pad:deck-1a0000/R4")
+        self.assertEqual(ui.pad_token("pad:deck-1a0000/R4", "deck-2b0000"), "pad:deck-1a0000/R4")
+        self.assertEqual(ui.pad_token("pad:pad:R4"), "")
+        self.assertEqual(ui.pad_token("pad:key:67"), "")
+        self.assertEqual(ui.pad_token("key:67"), "")
+        self.assertEqual(ui.valid_tokens(["pad:pad:R4", "pad:R4", "pad:deck-1a0000/R4"]),
+                         ["pad:R4", "pad:deck-1a0000/R4"])
+        self.assertEqual(ui.pad_token(""), "")
+        self.assertEqual(ui._mask_to_tokens(1 << 42, ui.DECK_BUTTONS, "deck-1a0000"), {"pad:deck-1a0000/R4"})
+        self.assertEqual(ui._mask_to_tokens(1 << 42, ui.DECK_BUTTONS), {"pad:R4"})
+        for model, report, want in (("deck", deck_report(42), "R4"), ("sc", sc_report(17), "Left pad click"),
+                                    ("triton", triton_report(7), "R4")):
+            plain = ui.parse_hid_report(model, report)
+            scoped = ui.parse_hid_report(model, report, "deck-1a0000")
+            self.assertEqual(plain, {ui.pad_token(want)}, model)
+            self.assertEqual(scoped, {ui.pad_token(want, "deck-1a0000")}, model)
+            for tok in list(plain) + list(scoped):
+                self.assertEqual(tok.count("pad:"), 1, f"{model}: {tok}")
+                self.assertEqual(ui.label_for(tok), want)
+
+    def test_the_steam_interface_feed_stays_plain(self):
+        """The Steam interface cannot say which pad a press came from, so its tokens stay
+        the "any controller" form and never gain a second prefix."""
+        self.e.hub.set_activator(["pad:R4"])
+        self.e.hub.set_ui_held(["pad:R4"])
+        self.assertEqual(self.e.calls, [True])
+        self.assertEqual(sorted(self.e.hub._ui_held), ["pad:R4"])
+
     def test_steam_interface_feed(self):
         self.e.hub.set_activator(["pad:R4", "pad:R5"])
         self.e.hub.set_ui_held(["pad:R4"])

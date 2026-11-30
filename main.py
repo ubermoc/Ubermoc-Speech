@@ -111,6 +111,7 @@ class Plugin:
         tokens = ubermoc_input.valid_tokens(settings.get("activator"))
         if tokens:
             self.hub.set_activator(tokens)
+        self.hub.set_per_device_activators(self._controller_activators())
         asyncio.ensure_future(Plugin._prepare_outputs_if_custom(self))
         decky.logger.info(
             f"Ubermoc Speech loaded: model={'set' if settings.get('model') else 'default'}, "
@@ -184,6 +185,26 @@ class Plugin:
         tokens = ubermoc_apps.activator_for(self._app_override(), self._load_settings().get("activator"))
         if self.hub and tokens != self.hub.activator:
             self.hub.set_activator(tokens)
+
+    def _controller_activators(self) -> dict:
+        """{device id: [tokens]} from the settings file: each controller's own combination.
+
+        Stored exactly as recorded, so a plain `pad:R4` from an older version keeps meaning
+        "that button on any controller" and a `pad:<deviceid>/R4` keeps meaning one pad.
+        A controller that is unplugged keeps its activator; it simply cannot fire."""
+        raw = self._load_settings().get("controller_activators")
+        out = {}
+        if isinstance(raw, dict):
+            for dev, toks in raw.items():
+                kept = ubermoc_input.valid_tokens(toks)
+                if kept:
+                    out[str(dev)] = kept
+        return out
+
+    def _arm_controllers(self):
+        """Hand every controller's own combination to the reader and re-check what is held."""
+        if self.hub:
+            self.hub.set_per_device_activators(self._controller_activators())
 
     def _user_uid(self) -> int:
         try:
@@ -1056,10 +1077,93 @@ class Plugin:
         tokens = self._tokens()
         return {
             "tokens": tokens,
-            "label": ubermoc_input.describe(tokens) if tokens else "",
+            "label": ubermoc_input.describe_with_names(tokens, self._device_names()) if tokens else "",
             "warnings": ubermoc_input.warnings_for(tokens),
             "watching": self.hub.status() if self.hub else {},
         }
+
+    # ---------- controllers (one activator per physical controller) ----------
+    def _device_names(self) -> dict:
+        """{device id: human name} for every controller the reader knows right now."""
+        return self.hub.devices.names() if self.hub else {}
+
+    def _usable_for(self, dev_id: str, dev_kind: str) -> bool:
+        """Can dictation be started on this controller at all?
+
+        A controller's own combination works on its own, so it is usable. Otherwise the
+        combination that fires is the global one, and the panel's button feed cannot say
+        which pad a press came from - so a global activator made only of controller
+        buttons is shared by every pad, and only a combination that also needs a key or
+        a mouse button belongs to one controller."""
+        stored = self._controller_activators()
+        if dev_id in stored:
+            return True
+        eff = set(ubermoc_apps.activator_for(self._app_override(), self._load_settings().get("activator")))
+        if not eff:
+            return False
+        pad_only = all(t.startswith("pad:") for t in eff)
+        if not pad_only:
+            return True
+        if dev_kind == "deck":
+            return True
+        return not any(ubermoc_input.pad_kind(f"pad:{dev_id}/{n}") == dev_kind
+                       for t in eff for n in [ubermoc_input.split_pad_token(t)[0]] if n)
+
+    async def get_controllers(self) -> dict:
+        """Every controller the plugin can see, with its own activator, for the panel.
+
+        Steam's emulated Xbox pad / keyboard-mouse of the Deck's built-in controls are
+        not listed: their presses belong to the Deck's own controller, so nobody records
+        the same controls twice."""
+        if not self.hub:
+            return {"controllers": [], "activity": {}, "global": ""}
+        stored = self._controller_activators()
+        names = self._device_names()
+        activity = self.hub.controller_activity()
+        out = []
+        for dev in self.hub.devices.list():
+            dev_id = dev["id"]
+            toks = stored.get(dev_id, [])
+            out.append({
+                "id": dev_id,
+                "name": dev["name"],
+                "kind": dev.get("kind", ""),
+                "where": dev.get("where", ""),
+                "tokens": toks,
+                "label": ubermoc_input.describe_with_names(toks, names) if toks else "",
+                "warnings": ubermoc_input.warnings_for(toks),
+                "held": activity.get(dev_id, []),
+                "usable": self._usable_for(dev_id, dev.get("kind", "")),
+            })
+        return {"controllers": out, "activity": activity,
+                "global": ubermoc_input.describe(self._tokens())}
+
+    async def get_controller_activator(self, device: str) -> dict:
+        toks = self._controller_activators().get(str(device or ""), [])
+        return {"tokens": toks,
+                "label": ubermoc_input.describe_with_names(toks, self._device_names()) if toks else "",
+                "warnings": ubermoc_input.warnings_for(toks)}
+
+    async def set_controller_activator(self, device: str, tokens: list) -> dict:
+        """Store one controller's own combination. An empty list clears it (that controller
+        then follows the global activator). Buttons recorded elsewhere are dropped, so a
+        combination can never name a controller that was not the one being pressed."""
+        dev = str(device or "")
+        if not dev:
+            return {"ok": False, "error": "no controller given"}
+        kept = [t for t in ubermoc_input.valid_tokens(tokens) if ubermoc_input.pad_device(t) == dev]
+        stored = self._load_settings().get("controller_activators")
+        stored = dict(stored) if isinstance(stored, dict) else {}
+        if kept:
+            stored[dev] = kept
+        else:
+            stored.pop(dev, None)
+        self._save_settings(controller_activators=stored)
+        self._arm_controllers()
+        return {"ok": True, "tokens": kept}
+
+    async def clear_controller_activator(self, device: str) -> dict:
+        return await Plugin.set_controller_activator(self, device, [])
 
     async def set_ui_pad(self, tokens: list) -> bool:
         """Controller buttons held according to the Steam interface (sent by the panel)."""
@@ -1067,19 +1171,27 @@ class Plugin:
             self.hub.set_ui_held(tokens)
         return True
 
-    async def start_capture(self, appid: str = "") -> dict:
+    async def start_capture(self, appid: str = "", device: str = "") -> dict:
         """Listen for the next combination the user holds and releases. With an appid it
-        becomes that application's own activator (`purpose` tells the panel which one)."""
+        becomes that application's own activator (`purpose` tells the panel which one).
+        With a controller id the buttons are recorded on that controller only, so the
+        combination is device-scoped and no other pad can trigger it."""
         if not self.hub:
             return {"ok": False, "error": "input is not available"}
         appid = str(appid or "")
+        device = str(device or "")
+        purpose = "activator" if not (appid or device) else f"activator@{appid or device}"
         self.hub.begin_capture(
-            timeout=15.0, purpose="activator" if not appid else f"activator@{appid}",
-            on_done=lambda toks, a=appid: Plugin._captured(self, toks, a))
+            timeout=15.0, purpose=purpose,
+            **({"device": device} if device else {}),
+            on_done=lambda toks, a=appid, d=device: Plugin._captured(self, toks, a, d))
         return {"ok": True}
 
-    def _captured(self, tokens: list, appid: str = ""):
+    def _captured(self, tokens: list, appid: str = "", device: str = ""):
         if not tokens:
+            return
+        if device and not appid:
+            asyncio.ensure_future(Plugin.set_controller_activator(self, device, tokens))
             return
         if appid:
             overrides = ubermoc_typing.normalize_overrides(self._load_settings().get("overrides"))
@@ -1094,6 +1206,9 @@ class Plugin:
 
     async def capture_status(self) -> dict:
         st = self.hub.capture_status() if self.hub else {"state": "idle", "tokens": [], "label": ""}
+        names = self._device_names()
+        if st["state"] == "done":
+            st["label"] = ubermoc_input.describe_with_names(st.get("tokens", []), names)
         st["warnings"] = (ubermoc_input.warnings_for(st["tokens"])
                           if st["state"] == "done" and str(st.get("purpose", "")).startswith("activator")
                           else [])
