@@ -34,6 +34,8 @@ curl -L -o us.zip https://github.com/ubermoc/Ubermoc-Speech/releases/latest/down
 sudo unzip -o us.zip -d ~/homebrew/plugins/
 sudo systemctl restart plugin_loader
 ```
+Works on Decky Loader 2.x (stable) and 3.x. On 2.x the panel polls the backend instead of receiving events, and the Update button installs the files but you reload the plugin yourself from Decky's plugin list.
+
 After that, use the Update button in the panel. It swaps the new files in without restarting Decky or Steam; then open Decky's plugin list (gear icon) and choose Reload for Ubermoc Speech to start using the new version.
 
 ## Models

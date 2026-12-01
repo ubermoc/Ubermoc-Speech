@@ -830,3 +830,43 @@ class PanelFieldsForTheNewOptions(Fixtures):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LegacyDecky(Fixtures):
+    """Decky 2.x (stable): the module is decky_plugin and has no emit, so the panel polls."""
+
+    def setUp(self):
+        super().setUp()
+        del sys.modules["decky"].emit          # the module main.py bound to
+        self.mod.Plugin.events, self.mod.Plugin.event_seq = [], 0
+        self.mod.Plugin.last_poll = 0.0
+
+    def test_call_method_passes_positional_arguments(self):
+        async def go():
+            return await self.p.call_method("type_ack", ["nothing", True])
+        self.assertTrue(asyncio.run(go()))
+
+    def test_call_method_refuses_private_and_unknown_names(self):
+        for name in ("_main", "nope", "call_method", "poll_events"):
+            with self.assertRaises(ValueError):
+                asyncio.run(self.p.call_method(name, []))
+
+    def test_event_reaches_a_polling_panel(self):
+        async def go():
+            first = asyncio.ensure_future(self.p.poll_events(0))
+            await asyncio.sleep(0.05)
+            await self.mod._emit("type_text", {"id": "a", "text": "hi"})
+            return await first
+        r = asyncio.run(go())
+        self.assertEqual([(e["name"], e["data"]["text"]) for e in r["events"]], [("type_text", "hi")])
+        self.assertEqual(r["seq"], 1)
+
+    def test_no_panel_means_emit_fails_fast(self):
+        with self.assertRaises(RuntimeError):
+            asyncio.run(self.mod._emit("type_text", {"id": "a", "text": "hi"}))
+
+    def test_restarted_backend_resets_the_panel_position(self):
+        self.mod.Plugin.event_seq = 2
+        self.mod.EVENT_POLL_WAIT_S = 0.05
+        r = asyncio.run(self.p.poll_events(99))
+        self.assertEqual(r["seq"], 2)

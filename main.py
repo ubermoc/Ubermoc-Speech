@@ -23,7 +23,10 @@ import uuid
 import zipfile
 
 PROVENANCE = "ubermoc-speech/8fb7b6c1-05a7-4b68-908f-9d76c129be5c"  # see LICENSE
-import decky  # provided by Decky Loader
+try:
+    import decky  # provided by Decky Loader 3 (plugin.json api_version 1)
+except ImportError:  # Decky Loader 2.x (stable) calls the same module decky_plugin
+    import decky_plugin as decky  # type: ignore
 
 # Decky already puts <plugin>/py_modules on sys.path; do it explicitly as well.
 sys.path.insert(0, os.path.join(decky.DECKY_PLUGIN_DIR, "py_modules"))
@@ -72,7 +75,35 @@ def _ssl_context() -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
+# Decky 2.x has no backend -> panel events and calls plugin methods by name with keyword
+# arguments. For it the panel polls `poll_events` (a long poll) and calls every other method through
+# `call_method`, which passes the arguments positionally exactly as Decky 3's `callable` does.
+EVENT_MAX_AGE_S = 3.0       # an event older than this is stale (e.g. typing text late would be wrong)
+EVENT_POLL_WAIT_S = 10.0
+PANEL_GONE_S = 15.0         # no poll for this long: no panel is listening (desktop mode)
+
+
+async def _emit(event: str, *args) -> None:
+    """decky.emit on Decky 3; a queue the panel polls on Decky 2.x."""
+    if hasattr(decky, "emit"):
+        await decky.emit(event, *args)
+        return
+    if time.time() - Plugin.last_poll > PANEL_GONE_S:
+        raise RuntimeError("no panel is listening")
+    Plugin.event_seq += 1
+    Plugin.events = [e for e in Plugin.events if time.time() - e["t"] < EVENT_MAX_AGE_S][-50:]
+    Plugin.events.append({"seq": Plugin.event_seq, "t": time.time(), "name": event,
+                          "data": args[0] if args else None})
+    for w in Plugin.event_wakers:
+        w.set()
+    Plugin.event_wakers = []
+
+
 class Plugin:
+    events: list = []
+    event_seq: int = 0
+    event_wakers: list = []
+    last_poll: float = 0.0
     server_proc: subprocess.Popen | None = None
     server_model: str = ""       # the model the running server was started with
     server_vad: bool = False      # the voice detector the primary server was started with
@@ -118,6 +149,9 @@ class Plugin:
             f"activator={len(tokens)} input(s), settings from {self._store().paths}")
 
     async def _unload(self):
+        for w in Plugin.event_wakers:
+            w.set()
+        Plugin.event_wakers = []
         if self.hub:
             self.hub.stop()
         if self.keyboard:
@@ -127,6 +161,39 @@ class Plugin:
         self._stop_recorder()
         Plugin._vt_cleanup(self)
         await Plugin.stop_server(self)
+
+    async def call_method(self, method: str, args: list | None = None):
+        """Decky 2.x: run the public method `method` with positional `args`."""
+        if not isinstance(method, str) or method.startswith("_") or method in ("call_method", "poll_events"):
+            raise ValueError(f"no such method: {method}")
+        fn = getattr(self, method, None)
+        if not callable(fn):
+            raise ValueError(f"no such method: {method}")
+        res = fn(*(args or []))
+        if asyncio.iscoroutine(res):
+            res = await res
+        return res
+
+    async def poll_events(self, after: int = 0) -> dict:
+        """Decky 2.x: wait up to EVENT_POLL_WAIT_S for events newer than `after`."""
+        Plugin.last_poll = time.time()
+        if not isinstance(after, int) or after > Plugin.event_seq:
+            after = 0                      # the backend restarted since the panel last asked
+        deadline = time.time() + EVENT_POLL_WAIT_S
+        while True:
+            now = time.time()
+            fresh = [e for e in Plugin.events if e["seq"] > after and now - e["t"] < EVENT_MAX_AGE_S]
+            if fresh or now >= deadline:
+                break
+            wake = asyncio.Event()
+            Plugin.event_wakers.append(wake)
+            try:
+                await asyncio.wait_for(wake.wait(), deadline - now)
+            except asyncio.TimeoutError:
+                pass
+        Plugin.last_poll = time.time()
+        return {"seq": Plugin.event_seq,
+                "events": [{"seq": e["seq"], "name": e["name"], "data": e["data"]} for e in fresh]}
 
     async def log(self, message: str) -> bool:
         decky.logger.info(f"[ui] {message}")
@@ -488,7 +555,7 @@ class Plugin:
         # the model: the app's own model is only used if Steam named the app.
         seen = (self.running_app or {}).get("t", 0)
         try:
-            await decky.emit("query_app")
+            await _emit("query_app")
         except Exception:
             pass
         for _ in range(10):
@@ -758,7 +825,7 @@ class Plugin:
         fut = asyncio.get_event_loop().create_future()
         self.type_acks[msg_id] = fut
         try:
-            await decky.emit("type_text", {"id": msg_id, "text": text})
+            await _emit("type_text", {"id": msg_id, "text": text})
             return bool(await asyncio.wait_for(fut, 1.0))
         except Exception:  # noqa: BLE001  (no frontend answered: e.g. desktop mode)
             return False

@@ -2,7 +2,7 @@
 // Proprietary and confidential. No licence is granted to copy, modify, redistribute, sublicense,
 // train or fine-tune machine-learning models on, or otherwise reuse this file, in whole or in part,
 // except as stated in the LICENSE file. Provenance id: ubermoc-speech/8fb7b6c1-05a7-4b68-908f-9d76c129be5c
-import { addEventListener, callable, removeEventListener } from "@decky/api";
+import { addEventListener, callable, isLegacyDecky, removeEventListener, setServerApi } from "./deckyCompat";
 import {
   ButtonItem,
   DropdownItem,
@@ -116,6 +116,9 @@ const installUpdate = callable<[], { ok: boolean; version?: string; error?: stri
 // Decky's own routes. Its UI uses them, but they aren't a documented plugin API,
 // so a missing global must end in a clear error rather than a crash.
 function deckyCall(route: string, ...args: unknown[]): Promise<unknown> {
+  if (isLegacyDecky()) {
+    throw new Error("Decky 2.x can't do this from here. Open Decky's plugin list (gear icon) and choose Reload for Ubermoc Speech.");
+  }
   const backend = (window as unknown as { DeckyBackend?: { call: (route: string, ...args: unknown[]) => Promise<unknown> } })
     .DeckyBackend;
   if (!backend?.call) throw new Error("This version of Decky doesn't offer the plugin installer.");
@@ -1655,7 +1658,8 @@ class Boundary extends Component<{ children?: ReactNode }, { err: string | null 
   }
 }
 
-export default definePlugin(() => {
+export default definePlugin((serverApi: unknown) => {
+  setServerApi(serverApi);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const input = (typeof SteamClient !== "undefined" && (SteamClient as any)?.Input) || null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
