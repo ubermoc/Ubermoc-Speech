@@ -386,7 +386,7 @@ class Overrides(unittest.TestCase):
         self.assertEqual(sorted(out["570"]["after"]["keys"]), ["key:29", "pad:A"])
 
     def test_junk_is_dropped(self):
-        raw = {"abc": {"name": "x"}, "570": "nope", "1": {"name": "  "}, "2": {"name": "Ok"}, 3: {"name": "int key"}}
+        raw = {"a b": {"name": "x"}, "570": "nope", "1": {"name": "  "}, "2": {"name": "Ok"}, 3: {"name": "int key"}}
         self.assertEqual(list(ut.normalize_overrides(raw)), ["2"])
         self.assertEqual(ut.normalize_overrides(None), {})
         self.assertEqual(ut.normalize_overrides([1, 2]), {})
@@ -400,6 +400,11 @@ class Overrides(unittest.TestCase):
     def test_shortcut_kind(self):
         self.assertEqual(ut.normalize_overrides({"5": {"name": "App", "kind": "shortcut"}})["5"]["kind"], "shortcut")
         self.assertEqual(ut.normalize_overrides({"5": {"name": "App", "kind": "weird"}})["5"]["kind"], "steam")
+
+    def test_desktop_apps_keep_a_string_id_and_the_desktop_kind(self):
+        out = ut.normalize_overrides({"org.kde.konsole": {"name": "Konsole", "kind": "desktop"}})
+        self.assertEqual(out["org.kde.konsole"]["kind"], "desktop")
+        self.assertEqual(ut.actions_for({"overrides": out}, "org.kde.konsole")[2], "Konsole")
 
     def test_the_count_is_capped(self):
         raw = {str(i): {"name": f"g{i}"} for i in range(ut.MAX_OVERRIDES + 20)}

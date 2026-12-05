@@ -288,6 +288,25 @@ class Plugin:
         global_on = chosen[name] if isinstance(chosen, dict) and isinstance(chosen.get(name), bool) else True
         return ubermoc_apps.vad_for(override, global_on)
 
+    def _vad_for(self, name: str) -> bool:
+        """The voice detector setting a server for `name` is started with: the running app's own
+        switch only when that app really uses this model, otherwise the global choice for the model."""
+        ov = self._app_override()
+        if ov and ubermoc_apps.model_for(ov, self._selected(), self._model_ok, self._secondary()) != name:
+            ov = None
+        return self._vad_on(name, ov)
+
+    async def preload_models(self):
+        """Bring the main model up and, with "Keep both models loaded", the secondary one beside it,
+        so the first dictation never waits. Safe to call at any time: a server that is already up
+        with the right settings is left alone."""
+        glob = self._selected()
+        if glob and self._model_ok(glob):
+            await Plugin.start_server(self, glob)
+        sec = self._secondary()
+        if sec and sec != glob and self._model_ok(sec) and ubermoc_apps.flag_of(self._load_settings().get("keep_loaded")):
+            await Plugin.start_server(self, sec)
+
     @staticmethod
     def _vad_threshold(name: str) -> str:
         """How sure the voice detector must be that it hears speech. Lower keeps quieter
@@ -316,6 +335,7 @@ class Plugin:
             return {**await Plugin.get_overrides(self), "ok": False, "error": "model is not downloaded"}
         self._save_settings(secondary_model=name)
         await Plugin.stop_server(self)  # restarts with the right models on next use
+        asyncio.ensure_future(Plugin.preload_models(self))     # with the switch on, both come back up now
         return {**await Plugin.get_overrides(self), "ok": True}
 
     async def set_model(self, name: str) -> dict:
@@ -323,6 +343,7 @@ class Plugin:
             return {"ok": False, "error": "model is not downloaded"}
         self._save_selected(name)
         await Plugin.stop_server(self)  # restarts with the new model on next use
+        asyncio.ensure_future(Plugin.preload_models(self))
         return {"ok": True}
 
     async def set_vad(self, on: bool) -> dict:
@@ -335,7 +356,21 @@ class Plugin:
         chosen[name] = bool(on)
         self._save_settings(vad=chosen)
         await Plugin.stop_server(self)  # restarts with the new setting on next use
+        asyncio.ensure_future(Plugin.preload_models(self))
         return {"ok": True, "vad": bool(on)}
+
+    async def set_model_vad(self, name: str, on: bool) -> dict:
+        """Turn the voice detector on or off for one named model (the main or the secondary one).
+        Only the server running that model restarts; the other one stays loaded."""
+        if name not in MODELS or not ubermoc_models.vad_supported(name):
+            return {**await Plugin.get_overrides(self), "ok": False, "error": "that model has no voice detector"}
+        chosen = self._load_settings().get("vad")
+        chosen = dict(chosen) if isinstance(chosen, dict) else {}
+        chosen[name] = bool(on)
+        self._save_settings(vad=chosen)
+        self._stop_model_slot(name)
+        asyncio.ensure_future(Plugin.preload_models(self))
+        return {**await Plugin.get_overrides(self), "ok": True}
 
     def _save_selected(self, name: str):
         self._save_settings(model=name)
@@ -459,8 +494,12 @@ class Plugin:
             self.extra_proc, self.extra_model, self.extra_vad = None, "", False
 
     def _port_for(self, name: str) -> int:
-        """The port the transcription request for `name` goes to."""
-        return EXTRA_PORT if self._slot_of(name) == "extra" else PORT
+        """The port the transcription request for `name` goes to. A model that no server is running is an
+        error, never a quiet detour to the other model's server."""
+        slot = self._slot_of(name)
+        if not slot:
+            raise RuntimeError(f"{name} is not loaded")
+        return EXTRA_PORT if slot == "extra" else PORT
 
     def loaded_models(self) -> list:
         """The models whose speech server is up right now (what the panel shows)."""
@@ -474,10 +513,16 @@ class Plugin:
         restarted only when it holds a different model, or was started with a voice detector
         setting this app does not want. With the switch off there is one server, as before.
         """
+        if getattr(self, "_start_lock", None) is None:
+            self._start_lock = asyncio.Lock()
+        async with self._start_lock:          # two callers must not start the same model twice or kill each other's
+            return await Plugin._start_server_locked(self, name)
+
+    async def _start_server_locked(self, name: str = "") -> dict:
         name = name or self._selected()
         keep = ubermoc_apps.flag_of(self._load_settings().get("keep_loaded"))
         glob = self._selected()
-        vad = self._vad_on(name, self._app_override())
+        vad = self._vad_for(name)
         if not keep:
             self._stop_slot("extra")        # one server only
         # the global model lives in the primary slot; a model an app picked for itself goes in
@@ -487,14 +532,29 @@ class Plugin:
         if running and self._alive(self._slot_proc(running)):
             same = self.server_vad if running == "primary" else self.extra_vad
             if running == slot and same == vad:
-                return {"ok": True}
+                return await Plugin._wait_answering(self, slot)
         self._stop_slot(slot)              # free the slot that must run this model
         r = await Plugin._start_one(self, name, slot, vad)
         if r.get("ok") and keep and slot == "extra" and not self._alive(self.server_proc):
             # bring the global model up alongside, in the background, so going back to an app
             # that uses it is instant
-            asyncio.ensure_future(Plugin._start_one(self, glob, "primary", self._vad_on(glob, self._app_override())))
+            asyncio.ensure_future(Plugin.start_server(self, glob))
         return r
+
+    async def _wait_answering(self, slot: str) -> dict:
+        """A server that was started a moment ago may still be loading its model: wait until it answers."""
+        port = PORT if slot == "primary" else EXTRA_PORT
+        proc = self._slot_proc(slot)
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            if not self._alive(proc):
+                return {"ok": False, "error": "the speech server stopped; try again"}
+            try:
+                with socket.create_connection((HOST, port), timeout=1):
+                    return {"ok": True}
+            except OSError:
+                await asyncio.sleep(0.25)
+        return {"ok": False, "error": "the speech server did not start in time"}
 
     async def _start_one(self, name: str, slot: str, vad: bool) -> dict:
         """Start one speech server for `name` on its slot's port, and wait until it answers."""
@@ -566,6 +626,12 @@ class Plugin:
         if not model:
             return {"ok": False, "error": "no model selected; download one and select it first"}
         self.rec_model = model
+        ov = self._app_override()
+        why = ("the app's own model" if ov and ov.get("model") == model else
+               "the secondary model, set for this app" if ov and ov.get("use_secondary") and model == self._secondary() else
+               "the Global model")
+        decky.logger.info(f"dictation in {(self.running_app or {}).get('name') or 'no known application'} "
+                          f"({self._running_appid() or '-'}): {model}, {why}")
         tool = shutil.which("parecord") or shutil.which("pw-record")
         if not tool:
             return {"ok": False, "error": "no parecord/pw-record found"}
@@ -588,8 +654,11 @@ class Plugin:
         # Load the model while the user talks, so it is ready when they stop.
         # A model switch (an app with its own model) costs a reload: start_server
         # restarts the server for self.rec_model.
-        if not (self.server_proc and self.server_proc.poll() is None):
+        slot = self._slot_of(self.rec_model)
+        if not (slot and self._alive(self._slot_proc(slot))):
             self.server_task = asyncio.ensure_future(Plugin.start_server(self, self.rec_model))
+        else:
+            self.server_task = None
 
         # Wait until the WAV file starts growing past its 44-byte header.
         while time.time() - t0 < 5:
@@ -677,7 +746,9 @@ class Plugin:
             return {"ok": False, "error": "no audio captured"}
         t0 = time.time()
         try:
-            started = await (self.server_task or Plugin.start_server(self, self.rec_model))
+            if self.server_task and not self.server_task.done():
+                await self.server_task          # the server this dictation began loading while you talked
+            started = await Plugin.start_server(self, self.rec_model)      # idempotent: a no-op when it is up
             if not started.get("ok"):
                 return started
             t1 = time.time()
@@ -866,10 +937,11 @@ class Plugin:
 
     # ---------- what is running, and per-application overrides ----------
     async def set_running_app(self, appid: str, name: str) -> bool:
-        """The panel's frontend reports the running Steam game / non-Steam app. When the app
-        changes, the activator that applies to it is armed (its own, or the global one)."""
+        """The panel's frontend (Decky) or the desktop service reports the running Steam game /
+        non-Steam app / focused desktop application. When the app changes, the activator that
+        applies to it is armed (its own, or the global one)."""
         appid = str(appid or "")
-        new = {"appid": appid if appid.isdigit() and appid != "0" else "",
+        new = {"appid": appid if ubermoc_apps.valid_appid(appid) and appid != "0" else "",
                "name": str(name or ""), "t": time.time()}
         changed = not self.running_app or self.running_app["appid"] != new["appid"]
         self.running_app = new
@@ -936,7 +1008,9 @@ class Plugin:
                        "rumble": ubermoc_apps.rumble_for(None, s.get("rumble")),
                        "rumble_level": ubermoc_apps.level_for(None, ubermoc_rumble.level_of(s.get("rumble_level"))),
                        "vad": self._vad_on(glob_model, None),
-                       "vad_supported": ubermoc_models.vad_supported(glob_model)},
+                       "vad_supported": ubermoc_models.vad_supported(glob_model),
+                       "secondary_vad": self._vad_on(self._secondary(), None) if self._secondary() else False,
+                       "secondary_vad_supported": bool(self._secondary() and ubermoc_models.vad_supported(self._secondary()))},
             "running": {"appid": running, "name": (self.running_app or {}).get("name", "") if running else "",
                         "has_override": running in overrides},
             # the model the running app dictates with, whether it is the global one, and whether
@@ -956,9 +1030,9 @@ class Plugin:
         appid = str(appid)
         s = self._load_settings()
         overrides = ubermoc_typing.normalize_overrides(s.get("overrides"))
-        if appid.isdigit() and name and appid not in overrides and len(overrides) < ubermoc_typing.MAX_OVERRIDES:
+        if ubermoc_apps.valid_appid(appid) and name and appid not in overrides and len(overrides) < ubermoc_typing.MAX_OVERRIDES:
             overrides[appid] = {
-                "name": name, "kind": "shortcut" if kind == "shortcut" else "steam",
+                "name": name, "kind": kind if kind in ("shortcut", "desktop") else "steam",
                 "before": ubermoc_typing.normalize_action(s.get("before")),
                 "after": ubermoc_typing.normalize_action(s.get("after")),
                 "symbols": "symbols" if s.get("type_symbols") == "symbols" else "words",
@@ -1008,7 +1082,7 @@ class Plugin:
         s = self._load_settings()
         stored = ubermoc_apps.normalize_hidden(s.get("hidden"))
         appid = str(appid)
-        if not appid.isdigit():
+        if not ubermoc_apps.valid_appid(appid):
             return {**await Plugin.get_overrides(self), "ok": False, "error": "no such application"}
         if hidden:
             if appid not in stored and len(stored) >= ubermoc_typing.MAX_OVERRIDES:
@@ -1032,6 +1106,8 @@ class Plugin:
         self._save_settings(keep_loaded=bool(on))
         if not on:
             self._stop_slot("extra")
+        else:
+            asyncio.ensure_future(Plugin.preload_models(self))     # both ready now
         return {**await Plugin.get_overrides(self), "ok": True}
 
     async def remove_override(self, appid: str) -> dict:

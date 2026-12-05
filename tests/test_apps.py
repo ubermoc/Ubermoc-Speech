@@ -284,9 +284,16 @@ class NewPerAppFields(unittest.TestCase):
 
 
 class HiddenAppsAndSwitches(unittest.TestCase):
-    def test_only_numeric_appids_stay_true(self):
-        raw = {"570": True, "730": True, "abc": True, "88": False, "99": "yes"}
-        self.assertEqual(ua.normalize_hidden(raw), {"570": True, "730": True})
+    def test_only_valid_appids_stay_true(self):
+        raw = {"570": True, "730": True, "org.kde.konsole": True, "a b": True, "../x": True, "": True,
+               "88": False, "99": "yes"}
+        self.assertEqual(ua.normalize_hidden(raw), {"570": True, "730": True, "org.kde.konsole": True})
+
+    def test_valid_appid_takes_steam_ids_and_desktop_ids_only(self):
+        for ok in ("570", "org.kde.konsole", "firefox", "Code", "app-1_2+3"):
+            self.assertTrue(ua.valid_appid(ok), ok)
+        for bad in ("", " ", "a b", "a/b", ".hidden", "-x", "x" * 129, None, 5, ["a"]):
+            self.assertFalse(ua.valid_appid(bad), bad)
 
     def test_junk_and_absent_mean_nothing_is_hidden(self):
         for raw in (None, [], {}, "yes", {"570": "yes"}, {"570": 1}):

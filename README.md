@@ -260,6 +260,27 @@ forced to disk: Decky's settings folder (`~/homebrew/settings/Ubermoc Speech/`) 
 file is kept as `settings.json.corrupt`. The plugin log records each save and what was loaded
 (counts only, never which inputs).
 
+## Linux desktop version (starts at login)
+The same backend also runs as a normal Linux desktop service, with no Decky Loader and no Steam: a systemd
+**user** service starts it when you log in, and a small settings page opens at `http://127.0.0.1:8177`
+(this computer only; also in your app menu as "Ubermoc Speech"). Hold the activator, speak, let go, and the
+text is typed into whatever has focus, on X11 and Wayland.
+
+```
+./scripts/install-desktop.sh      # from a checkout or an unpacked release zip; no root needed
+./scripts/uninstall-desktop.sh    # removes the service; models and settings are kept
+```
+- Installs to `~/.local/opt/ubermoc-speech`; settings go to `~/.config/ubermoc-speech` and
+  `~/.local/share/ubermoc-speech` (models stay where they were, so Decky and desktop share them).
+- Logs: `journalctl --user -u ubermoc-speech -f`; speech server logs in `~/.local/state/ubermoc-speech`.
+- Needs `parecord` or `pw-record`, read access to `/dev/input` (activator) and write access to `/dev/uinput`
+  (typing). On most desktops the logged-in user already has both; if not, the installer prints the fix.
+- The settings page covers the activator, models (download, use, delete), voice detector, typing speed,
+  spoken symbols, the before/after keys and a typing test. Per-application overrides, rumble and the voice
+  test are Decky-only for now. The page only answers requests from this computer.
+- The service starts at login, not before it, because the microphone belongs to your audio session.
+- Update by running the install script again from a newer checkout or release zip.
+
 ## Build
 `./scripts/package.sh` builds `out/Ubermoc Speech.zip`. `bin/whisper-server` (Vulkan,
 glibc >= 2.38) is committed; rebuild it with `scripts/build-whisper-server.sh`.

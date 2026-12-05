@@ -12,6 +12,8 @@ what applies to the application that is running now.
 The rule everywhere: **a field that is absent, empty or unusable follows the Global options**,
 so settings files from older versions (which have none of these fields) behave exactly as before.
 """
+import re
+
 from ubermoc_input import valid_tokens
 from ubermoc_models import MODELS
 
@@ -188,8 +190,17 @@ def vad_for(override, global_on) -> bool:
     return bool(global_on)
 
 
+_DESKTOP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}")
+
+
+def valid_appid(appid) -> bool:
+    """An application key: a Steam appid (digits, Decky) or a desktop application id such as
+    "org.kde.konsole" or "firefox" (desktop edition). Anything else (empty, spaces, slashes) is junk."""
+    return isinstance(appid, str) and bool(_DESKTOP_ID.fullmatch(appid))
+
+
 def normalize_hidden(raw) -> dict:
-    """The stored hidden applications: {appid: True} for numeric appids only.
+    """The stored hidden applications: {appid: True} for valid application ids only.
 
     Hiding is a panel preference and never changes an override: a hidden app's override keeps
     applying when that app runs. Junk (a non-dict, a non-numeric appid, a false value) is dropped.
@@ -197,7 +208,7 @@ def normalize_hidden(raw) -> dict:
     if not isinstance(raw, dict):
         return {}
     return {appid: True for appid, v in raw.items()
-            if isinstance(appid, str) and appid.isdigit() and v is True}
+            if valid_appid(appid) and v is True}
 
 
 def flag_of(raw) -> bool:

@@ -234,7 +234,7 @@ def normalize_action(raw) -> dict:
 # ---------------------------------------------------------------------------
 # per-application overrides of the before/after inputs
 # ---------------------------------------------------------------------------
-# {appid: {"name": str, "kind": "steam" | "shortcut", "before": action, "after": action}}
+# {appid: {"name": str, "kind": "steam" | "shortcut" | "desktop", "before": action, "after": action}}
 MAX_OVERRIDES = 100
 
 
@@ -244,14 +244,14 @@ def normalize_overrides(raw) -> dict:
     if not isinstance(raw, dict):
         return out
     for appid, entry in raw.items():
-        if not (isinstance(appid, str) and appid.isdigit() and isinstance(entry, dict)):
+        if not (ubermoc_apps.valid_appid(appid) and isinstance(entry, dict)):
             continue
         name = entry.get("name")
         if not isinstance(name, str) or not name.strip():
             continue
         out[appid] = {
             "name": name.strip()[:120],
-            "kind": "shortcut" if entry.get("kind") == "shortcut" else "steam",
+            "kind": entry["kind"] if entry.get("kind") in ("shortcut", "desktop") else "steam",
             "before": normalize_action(entry.get("before")),
             "after": normalize_action(entry.get("after")),
         }

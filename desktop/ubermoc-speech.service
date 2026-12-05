@@ -1,0 +1,13 @@
+[Unit]
+Description=Ubermoc Speech (hold-to-talk speech to text)
+After=pipewire.service pulseaudio.service graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env python3 -I @APP_DIR@/desktop/ubermoc_speech_desktop.py
+Environment=UBERMOC_APP_DIR=@APP_DIR@
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

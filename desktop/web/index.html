@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ubermoc Speech</title>
+<style>
+:root{--bg:#fff;--fg:#1c1f24;--mut:#667085;--card:#f4f5f7;--line:#d9dde3;--acc:#2f6fed;--ok:#1a7f4b;--bad:#c0392b}
+@media (prefers-color-scheme:dark){:root{--bg:#15171b;--fg:#e8eaed;--mut:#9aa3af;--card:#1f2228;--line:#2f343c;--acc:#6d9bff;--ok:#4cc38a;--bad:#ff7a6b}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:4px 0 12px}h2{font-size:15px;margin:0 0 10px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:0 0 12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.mut{color:var(--mut);font-size:13px}.ok{color:var(--ok)}.bad{color:var(--bad)}
+button,select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:5px 10px}
+button{cursor:pointer}button.p{background:var(--acc);border-color:var(--acc);color:#fff}button:disabled{opacity:.5;cursor:default}
+hr{border:0;border-top:1px solid var(--line);margin:12px 0}select{max-width:100%}
+.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;width:160px}.bar i{display:block;height:100%;background:var(--acc)}
+#last{white-space:pre-wrap;min-height:1.4em}
+</style></head><body><main>
+<h1>Ubermoc Speech <span class="mut" id="ver"></span></h1>
+
+<section><h2>Status</h2>
+ <div class="row"><b id="phase">…</b><span class="mut" id="model"></span></div>
+ <div class="mut">Last thing heard:</div><div id="last"></div><div class="mut" id="lasterr"></div>
+</section>
+
+<section><h2>Activator (hold to talk)</h2>
+ <div class="row"><b id="act">Not set</b>
+  <button class="p" id="rec">Record activator</button><button id="clr">Clear</button></div>
+ <div class="mut" id="actnote">Hold the keys, mouse buttons or controller buttons you want, then let go. Reading is passive; nothing is blocked.</div>
+</section>
+
+<section><h2>Models</h2>
+ <div class="row"><label for="usemodel"><b>Model in use</b></label>
+  <select id="usemodel"></select><span class="mut" id="usenote"></span></div>
+ <div class="row"><label><input type="checkbox" id="vad"> Voice detector (Whisper models only)</label></div>
+ <hr>
+ <div class="row"><label for="dlmodel"><b>Download a model</b></label>
+  <select id="dlmodel"></select><button class="p" id="dlgo">Download</button></div>
+ <div class="mut" id="dldesc"></div>
+ <div id="dlprog"></div>
+ <hr>
+ <div class="mut">Downloaded models</div><div id="installed"></div>
+</section>
+
+<section><h2>Typing</h2>
+ <div class="row">Speed <select id="speed"><option value="fast">Fast</option><option value="normal">Normal</option><option value="slow">Slow</option></select>
+  Spoken symbols <select id="symbols"><option value="words">Type the word</option><option value="symbols">Type the symbol</option></select></div>
+ <div class="row">Press before typing <select id="before"></select> Press after typing <select id="after"></select></div>
+ <div class="row"><button id="tt">Test typing (types after 5 s, click a text box first)</button><span class="mut" id="ttr"></span></div>
+ <div class="mut" id="kbd"></div>
+</section>
+<div class="mut">This page only works on this computer. The service keeps running when it is closed.</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+async function api(m,...a){const r=await fetch('/api/'+m,{method:'POST',headers:{'X-Ubermoc':'1','Content-Type':'application/json'},body:JSON.stringify({args:a})});
+ const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j.result}
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let busy=false,lastCap='';
+const ACTS=[['none','None'],['enter','Enter'],['custom','Recorded key']];
+function fillAct(sel,a,which){sel.innerHTML=ACTS.map(([v,t])=>`<option value="${v}">${t}</option>`).join('');
+ sel.value=a.mode;sel.title=a.label||'';sel.onchange=async()=>{
+  if(sel.value==='custom'){await api('start_key_capture',which);$('actnote').textContent='Listening for the '+which+' key… hold it, then let go.';return}
+  await api('set_key_action',which,sel.value,[]);}}
+async function typing(){const t=await api('get_typing');
+ $('speed').value=t.speed;$('symbols').value=t.symbols;fillAct($('before'),t.before,'before');fillAct($('after'),t.after,'after');
+ $('kbd').innerHTML=t.keyboard.available?'':'<span class="bad">Virtual keyboard unavailable: '+esc(t.keyboard.reason)+'</span>';
+ if(t.test)$('ttr').textContent=t.test.status==='typed'?'typed':JSON.stringify(t.test.error||t.test.status)}
+async function save(){await api('set_typing',$('symbols').value,'keyboard',$('speed').value)}
+$('speed').onchange=$('symbols').onchange=save;
+$('tt').onclick=async()=>{$('ttr').textContent='typing in 5 s…';await api('type_test',5);setTimeout(typing,6500)};
+$('rec').onclick=async()=>{await api('start_capture');$('actnote').textContent='Listening for 15 s… hold your combination, then let go.'};
+$('clr').onclick=async()=>{await api('clear_activator');act()};
+$('vad').onchange=async()=>{await api('set_vad',$('vad').checked)};
+async function act(){const a=await api('get_activator');$('act').textContent=a.label||'Not set';
+ if(a.warnings&&a.warnings.length)$('actnote').textContent=a.warnings.join(' ')}
+let sig={},mdl=[];
+function setOpts(el,key,opts,val){const k=JSON.stringify(opts);if(sig[key]!==k){const keep=el.value;
+  el.innerHTML=opts.map(([v,t])=>`<option value="${esc(v)}">${esc(t)}</option>`).join('');sig[key]=k;
+  if(keep&&opts.some(o=>o[0]===keep))el.value=keep}
+ if(val!==undefined&&document.activeElement!==el)el.value=val}
+async function models(){const [m,p]=await Promise.all([api('list_models'),api('get_download_progress')]);mdl=m.models;$('vad').checked=!!m.vad;
+ const inst=m.models.filter(x=>x.installed),todo=m.models.filter(x=>!x.installed&&!p[x.name]);
+ setOpts($('usemodel'),'use',inst.length?inst.map(x=>[x.name,x.name+' ('+x.size_mb+' MB)']):[['','No model downloaded yet']],m.selected);
+ $('usemodel').disabled=!inst.length;$('usenote').textContent=m.selected?'':'Download one below first.';
+ setOpts($('dlmodel'),'dl',todo.length?todo.map(x=>[x.name,x.name+' ('+x.size_mb+' MB)']):[['','Everything is downloaded']]);
+ $('dlgo').disabled=!todo.length;dlDesc();
+ $('dlprog').innerHTML=Object.entries(p).map(([n,pr])=>{const pct=Math.round(100*pr.done/pr.total);
+  return `<div class="row"><b>${esc(n)}</b><div class="bar"><i style="width:${pct}%"></i></div><span class="mut">${pct}%</span><button data-c="${esc(n)}">Cancel</button></div>`}).join('');
+ $('installed').innerHTML=inst.length?inst.map(x=>`<div class="row"><b>${esc(x.name)}</b><span class="mut">${x.size_mb} MB${x.name===m.selected?' · <span class="ok">in use</span>':''}</span><button data-d="${esc(x.name)}">Delete</button></div>`).join(''):'<div class="mut">None</div>'}
+function dlDesc(){const x=mdl.find(y=>y.name===$('dlmodel').value);$('dldesc').textContent=x?x.description:''}
+$('dlmodel').onchange=dlDesc;
+$('usemodel').onchange=async()=>{const r=await api('set_model',$('usemodel').value);if(!r.ok)alert(r.error);models()};
+$('dlgo').onclick=()=>{const n=$('dlmodel').value;if(!n)return;api('download_model',n).then(r=>{if(!r.ok)alert(r.error)});setTimeout(models,300)};
+$('dlprog').onclick=$('installed').onclick=async e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.d){if(confirm('Delete '+d.d+'?')){const r=await api('delete_model',d.d);if(!r.ok)alert(r.error)}}
+ else if(d.c)await api('cancel_download',d.c);models()};
+async function tick(){try{const s=await api('get_state');$('phase').textContent=({idle:'Ready',starting:'Starting…',recording:'Listening…',transcribing:'Transcribing…',typing:'Typing…'})[s.phase]||s.phase;
+  $('model').textContent=s.loaded_models&&s.loaded_models.length?'loaded: '+s.loaded_models.join(', '):'';
+  const l=s.last;$('last').textContent=l&&l.text||'';$('lasterr').textContent=l&&!l.ok?(l.error||''):'';
+  const c=await api('capture_status');if(c.state==='done'&&lastCap!=='done'){$('actnote').textContent='Saved.';act();typing()}lastCap=c.state;
+  await models()}catch(e){$('phase').textContent='Service not reachable'}}
+api('get_version').then(v=>$('ver').textContent='v'+v.version).catch(()=>{});
+act();typing();tick();setInterval(tick,1000);
+</script></body></html>

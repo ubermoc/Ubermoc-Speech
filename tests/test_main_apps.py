@@ -395,7 +395,8 @@ class Backend(Fixtures):
                                          "secondary_model": "", "secondary_installed": False,
                                          "symbols": "words", "method": "keyboard",
                                          "rumble": True, "rumble_level": 3, "vad": True,
-                                         "vad_supported": True})
+                                         "vad_supported": True,
+                                         "secondary_vad": False, "secondary_vad_supported": False})
         self.assertEqual((out["hidden"], out["show_hidden"], out["keep_loaded"]), ([], False, False))
 
     def test_setting_a_field_and_clearing_it_back_to_global(self):
@@ -749,7 +750,7 @@ class HiddenApps(Fixtures):
         self.assertEqual(r["show_hidden"], False)
 
     def test_hiding_needs_a_real_appid_and_the_list_is_capped(self):
-        r = asyncio.run(self.p.set_app_hidden("abc", True))
+        r = asyncio.run(self.p.set_app_hidden("a b", True))
         self.assertEqual((r["ok"], r["error"]), (False, "no such application"))
         many = {str(i): True for i in range(ubermoc_typing.MAX_OVERRIDES)}
         self.settings(hidden=many)
@@ -760,6 +761,40 @@ class HiddenApps(Fixtures):
     def test_an_old_settings_file_has_no_hidden_apps(self):
         out = asyncio.run(self.p.get_overrides())
         self.assertEqual((out["hidden"], out["show_hidden"], out["keep_loaded"]), ([], False, False))
+
+
+class VoiceDetectorPerModel(Fixtures):
+    def test_the_secondary_model_has_its_own_detector_switch_and_parakeet_has_none(self):
+        self.p._model_ok = lambda n: True
+        self.settings(model="parakeet-tdt-0.6b-v2", secondary_model="small.en")
+        g = asyncio.run(self.p.get_overrides())["global"]
+        self.assertEqual((g["vad_supported"], g["secondary_vad_supported"], g["secondary_vad"]), (False, True, True))
+        r = asyncio.run(self.p.set_model_vad("small.en", False))
+        self.assertEqual((r["ok"], r["global"]["secondary_vad"]), (True, False))
+        self.assertEqual(self.p._load_settings()["vad"], {"small.en": False})
+
+    def test_a_model_without_a_detector_is_refused(self):
+        r = asyncio.run(self.p.set_model_vad("parakeet-tdt-0.6b-v2", True))
+        self.assertEqual(r["ok"], False)
+        self.assertNotIn("vad", self.p._load_settings())
+
+    def test_an_apps_detector_switch_only_reaches_the_model_that_app_uses(self):
+        self.p._model_ok = lambda n: True
+        self.settings(model="small.en", secondary_model="base.en",
+                      overrides={DOTA: {"name": "Dota", "vad": False}})
+        self.p.running_app = {"appid": DOTA, "name": "Dota", "t": 0}
+        self.assertEqual(self.p._vad_for("small.en"), False)     # Dota uses the main model
+        self.assertEqual(self.p._vad_for("base.en"), True)       # the secondary keeps the global choice
+
+
+class NeverTheWrongServer(Fixtures):
+    def test_a_model_no_server_runs_is_an_error_not_a_detour_to_the_other_model(self):
+        self.p.server_model, self.p.extra_model = "parakeet-tdt-0.6b-v2", ""
+        self.assertEqual(self.p._port_for("parakeet-tdt-0.6b-v2"), self.mod.PORT)
+        with self.assertRaises(RuntimeError):
+            self.p._port_for("small.en")
+        self.p.extra_model = "small.en"
+        self.assertEqual(self.p._port_for("small.en"), self.mod.EXTRA_PORT)
 
 
 class PanelFieldsForTheNewOptions(Fixtures):

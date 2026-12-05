@@ -101,7 +101,14 @@ DEFAULT_MODEL = "base.en"
 
 def visible_models(is_installed):
     """What the panel lists: every model, with whether it is on this computer."""
-    return [{"name": n, "size_mb": mb, "description": d, "installed": bool(is_installed(n))} for n, (mb, d) in MODELS.items()]
+    return [{"name": n, "size_mb": mb, "description": d, "installed": bool(is_installed(n)),
+             "recommended": recommended_label(n)} for n, (mb, d) in MODELS.items()]
+
+
+def recommended_label(name) -> str:
+    """"Recommended" / "Lighter option" for the two models we point people to, else "" (shown first in every list)."""
+    text = RECOMMENDED.get(name, "")
+    return text.split(".")[0].capitalize() if text else ""
 
 
 def choose_model(saved, is_installed):

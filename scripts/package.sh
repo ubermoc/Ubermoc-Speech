@@ -10,7 +10,9 @@ pnpm install --frozen-lockfile
 pnpm build
 rm -rf out && mkdir -p "out/Ubermoc Speech"
 git rev-parse --short=7 HEAD > "out/Ubermoc Speech/BUILD"
-cp -r dist bin py_modules main.py plugin.json package.json LICENSE THIRD_PARTY.md VERSION "out/Ubermoc Speech/"
+mkdir -p "out/Ubermoc Speech/scripts"
+cp scripts/install-desktop.sh scripts/uninstall-desktop.sh "out/Ubermoc Speech/scripts/"
+cp -r dist bin py_modules desktop main.py plugin.json package.json LICENSE THIRD_PARTY.md VERSION "out/Ubermoc Speech/"
 find out -name __pycache__ -type d -prune -exec rm -rf {} +
 (cd out && zip -qr "Ubermoc Speech.zip" "Ubermoc Speech")
 ls -la "out/Ubermoc Speech.zip"
